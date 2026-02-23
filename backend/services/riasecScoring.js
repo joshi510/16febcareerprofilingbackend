@@ -7,59 +7,84 @@ const { Answer, Question, Section } = require('../models');
  */
 async function calculateRIASECScores(testAttemptId) {
   try {
-    // Find Section 5 (Career Interest - RIASEC)
-    const section5 = await Section.findOne({
-      where: { order_index: 5 }
+    // Find RIASEC sections (5-10)
+    const riasecSections = await Section.findAll({
+      where: { order_index: [5, 6, 7, 8, 9, 10] },
+      order: [['order_index', 'ASC']]
     });
 
-    if (!section5) {
-      return { R: 0, I: 0, A: 0, S: 0, E: 0, C: 0, error: 'Section 5 (Career Interest - RIASEC) not found' };
+    if (!riasecSections || riasecSections.length === 0) {
+      return { R: 0, I: 0, A: 0, S: 0, E: 0, C: 0, error: 'RIASEC sections (5-10) not found' };
     }
 
-    // Get all answers for questions in Section 5
+    const sectionIds = riasecSections.map(s => s.id);
+    const sectionMap = {};
+    riasecSections.forEach(s => {
+      sectionMap[s.order_index] = s;
+    });
+
+    // Get all answers for questions in RIASEC sections (5-10)
     const answers = await Answer.findAll({
       where: { test_attempt_id: testAttemptId },
       include: [{
         model: Question,
         as: 'question',
-        where: { section_id: section5.id },
+        where: { section_id: sectionIds },
+        required: true,
+        include: [{
+          model: Section,
+          as: 'section',
         required: true
+        }]
       }]
     });
 
-    console.log(`📊 Found ${answers.length} answers for Section 5 (ID: ${section5.id})`);
+    console.log(`📊 Found ${answers.length} answers for RIASEC sections (5-10)`);
 
     if (!answers || answers.length === 0) {
-      console.error(`❌ No answers found for Section 5 questions in test attempt ${testAttemptId}`);
-      return { R: 0, I: 0, A: 0, S: 0, E: 0, C: 0, error: 'No answers found for Section 5 questions' };
+      console.error(`❌ No answers found for RIASEC section questions in test attempt ${testAttemptId}`);
+      return { R: 0, I: 0, A: 0, S: 0, E: 0, C: 0, error: 'No answers found for RIASEC section questions' };
     }
 
-    // First, ensure all questions have RIASEC categories
-    console.log('🔵 Checking and assigning RIASEC categories to Section 5 questions...');
+    // Map order_index to RIASEC code
+    const orderToRIASEC = {
+      5: 'R',
+      6: 'I',
+      7: 'A',
+      8: 'S',
+      9: 'E',
+      10: 'C'
+    };
+
+    // First, ensure all questions have RIASEC categories based on their section
+    console.log('🔵 Checking and assigning RIASEC categories to RIASEC section questions...');
     const riasecCodes = ['R', 'I', 'A', 'S', 'E', 'C'];
     let categoriesAssigned = 0;
     const questionIdsToUpdate = [];
     
     for (const answer of answers) {
       const question = answer.question;
-      if (!question) continue;
+      if (!question || !question.section) continue;
+      
+      const sectionOrderIndex = question.section.order_index;
+      const riasecCode = orderToRIASEC[sectionOrderIndex];
+      if (!riasecCode) continue;
       
       const currentCategory = question.category ? question.category.trim().toUpperCase() : null;
       if (!currentCategory || !['R', 'I', 'A', 'S', 'E', 'C'].includes(currentCategory)) {
-        // Assign category based on order_index
-        const assignedCategory = riasecCodes[(question.order_index - 1) % riasecCodes.length];
-        questionIdsToUpdate.push({ id: question.id, category: assignedCategory, order: question.order_index });
+        // Assign category based on section order_index
+        questionIdsToUpdate.push({ id: question.id, category: riasecCode, order: question.order_index, sectionOrder: sectionOrderIndex });
       }
     }
     
     // Batch update all questions that need categories
-    for (const { id, category, order } of questionIdsToUpdate) {
+    for (const { id, category, order, sectionOrder } of questionIdsToUpdate) {
       try {
         await Question.update(
           { category: category },
           { where: { id: id } }
         );
-        console.log(`✅ Assigned category "${category}" to question ${id} (order: ${order})`);
+        console.log(`✅ Assigned category "${category}" to question ${id} (order: ${order}, section: ${sectionOrder})`);
         categoriesAssigned++;
       } catch (updateError) {
         console.error(`❌ Failed to assign category to question ${id}:`, updateError.message);
@@ -167,12 +192,12 @@ async function calculateRIASECScores(testAttemptId) {
     const totalCount = Object.values(riasecScores).reduce((sum, data) => sum + data.count, 0);
     if (totalCount === 0) {
       const errorDetails = {
-        message: 'No valid RIASEC category questions found in Section 5',
+        message: 'No valid RIASEC category questions found in RIASEC sections (5-10)',
         details: {
           totalAnswers: answers.length,
           questionsWithoutCategory: questionsWithoutCategory.length,
-          section5Id: section5.id,
-          section5Name: section5.name,
+          sectionIds: sectionIds,
+          sectionNames: riasecSections.map(s => s.name),
           questionIds: answers.map(a => a.question?.id).filter(Boolean)
         }
       };

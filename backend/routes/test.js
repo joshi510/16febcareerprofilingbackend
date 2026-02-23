@@ -66,8 +66,12 @@ function parseOptionsToArray(optionsString) {
   }
 
   // Parse string format like "A) Strongly Disagree, B) Disagree, C) Neutral, D) Agree, E) Strongly Agree"
+  // OR pipe-separated: "A) 24|B) 32|C) 28|D) 30"
   const result = [];
-  const parts = optionsString.split(/,\s*(?=[A-E][\)\.])/);
+  
+  // Check if it's pipe-separated (|) or comma-separated (,)
+  const separator = optionsString.includes('|') ? '|' : ',';
+  const parts = optionsString.split(new RegExp(`${separator}\\s*(?=[A-E][\\)\\.])`));
 
   const optionPattern = /^([A-E])[\)\.]\s*(.+)$/i;
 
@@ -87,7 +91,7 @@ function parseOptionsToArray(optionsString) {
 
   // If no options were parsed, try alternative parsing
   if (result.length === 0) {
-    const pattern = /([A-E])[\)\.]\s*([^,]+?)(?=\s*[A-E][\)\.]|$)/gi;
+    const pattern = new RegExp(`([A-E])[\\)\\.]\\s*([^${separator}]+?)(?=\\s*[A-E][\\)\\.]|$)`, 'gi');
     let match;
     while ((match = pattern.exec(optionsString)) !== null) {
       result.push({ key: match[1].toUpperCase(), text: match[2].trim() });
@@ -1028,23 +1032,156 @@ router.get('/interpretation/:test_attempt_id', getCurrentUser, requireStudentOrC
       });
     }
 
-    // Check if interpretation already exists
-    // Explicitly select only columns that exist in database to avoid "Unknown column" errors
+    // Check if interpretation already exists and is complete (cached)
     let interpretedResult = await InterpretedResult.findOne({
-      where: { test_attempt_id: testAttemptId },
-      attributes: [
-        'id',
-        'test_attempt_id',
-        'interpretation_text',
-        'strengths',
-        'areas_for_improvement',
-        'is_ai_generated',
-        'created_at',
-        'updated_at'
-        // Note: readiness_status, risk_level, etc. are NOT included if they don't exist in DB
-        // They will be calculated dynamically if missing
-      ]
+      where: { test_attempt_id: testAttemptId }
     });
+    
+    // If cached interpretation exists with all required fields, return it immediately
+    if (interpretedResult && 
+        interpretedResult.interpretation_text && 
+        interpretedResult.readiness_status && 
+        interpretedResult.risk_level &&
+        interpretedResult.career_direction) {
+      console.log(`✅ Using cached interpretation from database for attempt ${testAttemptId}`);
+      
+      // Parse stored JSON fields
+      let strengths = [];
+      let weaknesses = [];
+      let roadmap = {};
+      let readinessActionGuidance = [];
+      let doNowActions = [];
+      let doLaterActions = [];
+      
+      try {
+        if (interpretedResult.strengths) {
+          strengths = typeof interpretedResult.strengths === 'string' 
+            ? JSON.parse(interpretedResult.strengths) 
+            : interpretedResult.strengths;
+        }
+        if (interpretedResult.areas_for_improvement) {
+          weaknesses = typeof interpretedResult.areas_for_improvement === 'string'
+            ? JSON.parse(interpretedResult.areas_for_improvement)
+            : interpretedResult.areas_for_improvement;
+        }
+        if (interpretedResult.roadmap) {
+          roadmap = typeof interpretedResult.roadmap === 'string'
+            ? JSON.parse(interpretedResult.roadmap)
+            : interpretedResult.roadmap;
+        }
+        if (interpretedResult.readiness_action_guidance) {
+          readinessActionGuidance = typeof interpretedResult.readiness_action_guidance === 'string'
+            ? JSON.parse(interpretedResult.readiness_action_guidance)
+            : interpretedResult.readiness_action_guidance;
+        }
+        if (interpretedResult.do_now_actions) {
+          doNowActions = typeof interpretedResult.do_now_actions === 'string'
+            ? JSON.parse(interpretedResult.do_now_actions)
+            : interpretedResult.do_now_actions;
+        }
+        if (interpretedResult.do_later_actions) {
+          doLaterActions = typeof interpretedResult.do_later_actions === 'string'
+            ? JSON.parse(interpretedResult.do_later_actions)
+            : interpretedResult.do_later_actions;
+        }
+      } catch (parseError) {
+        console.warn(`⚠️ Error parsing cached interpretation fields: ${parseError.message}`);
+      }
+      
+      // Get score data for response
+      let score = await Score.findOne({
+        where: {
+          test_attempt_id: testAttemptId,
+          dimension: 'overall'
+        }
+      });
+      
+      const percentage = score ? score.score_value : 0;
+      const totalQuestions = score ? Math.round((score.score_value / 100) * 35) : 0;
+      const correctAnswers = score ? Math.floor((score.score_value / 100) * 35) : 0;
+      
+      // Get section scores
+      const sectionScores = await Score.findAll({
+        where: {
+          test_attempt_id: testAttemptId,
+          dimension: {
+            [Op.like]: 'section_%'
+          }
+        }
+      });
+      
+      const sectionScoresArray = sectionScores.map(s => ({
+        section: s.dimension,
+        score: s.score_value
+      }));
+      
+      // Get student contact number
+      let studentContactNumber = null;
+      try {
+        const student = await Student.findOne({
+          where: { user_id: testAttempt.student_id }
+        });
+        if (student) {
+          studentContactNumber = student.contact_number || student.mobile_number || null;
+          console.log(`✅ Found student contact number for user ${testAttempt.student_id}: ${studentContactNumber}`);
+        } else {
+          console.warn(`⚠️ Student not found for user_id: ${testAttempt.student_id}`);
+        }
+      } catch (err) {
+        console.error(`❌ Failed to fetch student contact number: ${err.message}`);
+        console.error(`❌ Error stack: ${err.stack}`);
+      }
+      
+      return res.json({
+        summary: interpretedResult.interpretation_text || '',
+        student_contact_number: studentContactNumber,
+        strengths: Array.isArray(strengths) ? strengths : [],
+        weaknesses: Array.isArray(weaknesses) ? weaknesses : [],
+        career_clusters: [interpretedResult.career_direction || 'Multi-domain Exploration'],
+        risk_level: interpretedResult.risk_level || 'MEDIUM',
+        readiness_status: interpretedResult.readiness_status || 'PARTIALLY READY',
+        action_plan: (() => {
+          if (!roadmap || typeof roadmap !== 'object') {
+            return ['Action plan is being generated. Please refresh in a moment.'];
+          }
+          const actionPlanItems = [];
+          try {
+            if (roadmap.phase1 && roadmap.phase1.title && Array.isArray(roadmap.phase1.actions)) {
+              const phase1Actions = roadmap.phase1.actions.slice(0, 2).filter(a => a).join(', ');
+              actionPlanItems.push(`${roadmap.phase1.title}${phase1Actions ? ': ' + phase1Actions : ''}`);
+            }
+            if (roadmap.phase2 && roadmap.phase2.title && Array.isArray(roadmap.phase2.actions)) {
+              const phase2Actions = roadmap.phase2.actions.slice(0, 2).filter(a => a).join(', ');
+              actionPlanItems.push(`${roadmap.phase2.title}${phase2Actions ? ': ' + phase2Actions : ''}`);
+            }
+            if (roadmap.phase3 && roadmap.phase3.title && Array.isArray(roadmap.phase3.actions)) {
+              const phase3Actions = roadmap.phase3.actions.slice(0, 2).filter(a => a).join(', ');
+              actionPlanItems.push(`${roadmap.phase3.title}${phase3Actions ? ': ' + phase3Actions : ''}`);
+            }
+          } catch (e) {
+            console.warn(`⚠️ Error building action plan: ${e.message}`);
+          }
+          return actionPlanItems.length > 0 ? actionPlanItems : ['Action plan is being generated. Please refresh in a moment.'];
+        })(),
+        overall_percentage: Math.round(percentage * 100) / 100,
+        total_questions: totalQuestions,
+        correct_answers: correctAnswers,
+        is_ai_generated: interpretedResult.is_ai_generated || false,
+        readiness_explanation: interpretedResult.readiness_explanation || '',
+        risk_explanation: interpretedResult.risk_explanation || '',
+        career_direction: interpretedResult.career_direction || 'Multi-domain Exploration',
+        career_direction_reason: interpretedResult.career_direction_reason || '',
+        roadmap: roadmap || {},
+        section_scores: sectionScoresArray,
+        counsellor_summary: interpretedResult.counsellor_summary || '',
+        readiness_action_guidance: Array.isArray(readinessActionGuidance) ? readinessActionGuidance : [],
+        career_confidence_level: interpretedResult.career_confidence_level || 'MODERATE',
+        career_confidence_explanation: interpretedResult.career_confidence_explanation || '',
+        do_now_actions: Array.isArray(doNowActions) ? doNowActions : [],
+        do_later_actions: Array.isArray(doLaterActions) ? doLaterActions : [],
+        risk_explanation_human: interpretedResult.risk_explanation_human || interpretedResult.risk_explanation || ''
+      });
+    }
 
     // Get score data
     let score = await Score.findOne({
@@ -1500,6 +1637,23 @@ router.get('/interpretation/:test_attempt_id', getCurrentUser, requireStudentOrC
 
     const isAiGenerated = interpretedResult ? interpretedResult.is_ai_generated : false;
 
+    // Get student contact number
+    let studentContactNumber = null;
+    try {
+      const student = await Student.findOne({
+        where: { user_id: testAttempt.student_id }
+      });
+      if (student) {
+        studentContactNumber = student.contact_number || student.mobile_number || null;
+        console.log(`✅ Found student contact number for user ${testAttempt.student_id}: ${studentContactNumber}`);
+      } else {
+        console.warn(`⚠️ Student not found for user_id: ${testAttempt.student_id}`);
+      }
+    } catch (err) {
+      console.error(`❌ Failed to fetch student contact number: ${err.message}`);
+      console.error(`❌ Error stack: ${err.stack}`);
+    }
+
     return res.json({
       summary: interpretationData.summary || '',
       strengths: interpretationData.strengths || [],
@@ -1524,7 +1678,8 @@ router.get('/interpretation/:test_attempt_id', getCurrentUser, requireStudentOrC
       career_confidence_explanation: interpretationData.career_confidence_explanation || '',
       do_now_actions: interpretationData.do_now_actions || [],
       do_later_actions: interpretationData.do_later_actions || [],
-      risk_explanation_human: interpretationData.risk_explanation_human || interpretationData.risk_explanation || ''
+      risk_explanation_human: interpretationData.risk_explanation_human || interpretationData.risk_explanation || '',
+      student_contact_number: studentContactNumber
     });
   } catch (error) {
     console.error(`❌ Error in get_interpretation: ${error.name}: ${error.message}`);
@@ -1579,6 +1734,22 @@ router.get('/riasec-report/:test_attempt_id', getCurrentUser, requireStudentOrCo
       });
     }
 
+    // Check if RIASEC report is cached in database
+    const interpretedResult = await InterpretedResult.findOne({
+      where: { test_attempt_id: testAttemptId },
+      attributes: ['id', 'riasec_report']
+    });
+
+    if (interpretedResult && interpretedResult.riasec_report) {
+      console.log(`✅ Using cached RIASEC report from database for attempt ${testAttemptId}`);
+      const cachedReport = interpretedResult.riasec_report;
+      return res.json({
+        test_attempt_id: testAttemptId,
+        scores: cachedReport.scores || {},
+        report: cachedReport.report || cachedReport
+      });
+    }
+
     // Calculate RIASEC scores
     console.log(`🔵 Calculating RIASEC scores for attempt ${testAttemptId}`);
     const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttemptId);
@@ -1600,7 +1771,7 @@ router.get('/riasec-report/:test_attempt_id', getCurrentUser, requireStudentOrCo
 
     // Generate RIASEC report using Gemini
     console.log(`🔵 Generating RIASEC report with scores: R=${R}, I=${I}, A=${A}, S=${S}, E=${E}, C=${C}`);
-    const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C });
+    const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C, testAttemptId });
 
     if (reportError) {
       console.error(`❌ RIASEC report generation error: ${reportError}`);
@@ -1740,13 +1911,18 @@ router.get('/sections', getCurrentUser, requireStudent, async (req, res) => {
       });
     }
 
-    // Define all 5 sections - ALWAYS return all 5 sections
+    // Define all 10 sections - ALWAYS return all 10 sections
     const sectionsConfig = [
       { order_index: 1, name: 'Section 1: Intelligence Test (Cognitive Reasoning)', description: 'Logical Reasoning, Numerical Reasoning, Verbal Reasoning, Abstract Reasoning' },
       { order_index: 2, name: 'Section 2: Aptitude Test', description: 'Numerical Aptitude, Logical Aptitude, Verbal Aptitude, Spatial/Mechanical Aptitude' },
       { order_index: 3, name: 'Section 3: Study Habits', description: 'Concentration, Consistency, Time Management, Exam Preparedness, Self-discipline' },
       { order_index: 4, name: 'Section 4: Learning Style', description: 'Visual, Auditory, Reading/Writing, Kinesthetic' },
-      { order_index: 5, name: 'Section 5: Career Interest (RIASEC)', description: 'Realistic, Investigative, Artistic, Social, Enterprising, Conventional' }
+      { order_index: 5, name: 'Section 5: Realistic', description: 'Realistic career interests - hands-on, practical, technical' },
+      { order_index: 6, name: 'Section 6: Investigative', description: 'Investigative career interests - analytical, scientific, research-oriented' },
+      { order_index: 7, name: 'Section 7: Artistic', description: 'Artistic career interests - creative, expressive, innovative' },
+      { order_index: 8, name: 'Section 8: Social', description: 'Social career interests - helping, teaching, supporting others' },
+      { order_index: 9, name: 'Section 9: Enterprising', description: 'Enterprising career interests - leadership, business, sales' },
+      { order_index: 10, name: 'Section 10: Conventional', description: 'Conventional career interests - organized, structured, detail-oriented' }
     ];
 
     // Get sections from database
@@ -1761,7 +1937,7 @@ router.get('/sections', getCurrentUser, requireStudent, async (req, res) => {
       dbSectionsMap[s.order_index] = s;
     }
 
-    // Build all_sections list - always 5 sections
+    // Build all_sections list - always 10 sections
     const allSections = [];
     for (const config of sectionsConfig) {
       const orderIdx = config.order_index;
@@ -1820,10 +1996,10 @@ router.get('/sections', getCurrentUser, requireStudent, async (req, res) => {
 
           if (completedOrderIndices.length > 0) {
             const highestCompleted = Math.max(...completedOrderIndices);
-            if (highestCompleted < 5) {
+            if (highestCompleted < 10) {
               currentSectionIndex = highestCompleted + 1;
             } else {
-              currentSectionIndex = 5;
+              currentSectionIndex = 10;
             }
           } else {
             currentSectionIndex = 1;
@@ -2070,9 +2246,9 @@ router.get('/sections/:section_id/questions', getCurrentUser, requireStudent, as
     }
 
     // SQL Query 2: Verify section exists - try by ID first, then by order_index
-    // SELECT * FROM sections WHERE id = ? OR (order_index = ? AND order_index BETWEEN 1 AND 5)
+    // SELECT * FROM sections WHERE id = ? OR (order_index = ? AND order_index BETWEEN 1 AND 10)
     let section = await Section.findByPk(sectionId);
-    if (!section && sectionId >= 1 && sectionId <= 5) {
+    if (!section && sectionId >= 1 && sectionId <= 10) {
       section = await Section.findOne({ where: { order_index: sectionId } });
     }
 
@@ -2336,7 +2512,7 @@ router.post('/sections/:section_id/start', getCurrentUser, requireStudent, async
 
     // Verify section exists
     let section = await Section.findByPk(sectionId);
-    if (!section && sectionId >= 1 && sectionId <= 5) {
+    if (!section && sectionId >= 1 && sectionId <= 10) {
       section = await Section.findOne({ where: { order_index: sectionId } });
     }
 
@@ -2481,7 +2657,7 @@ router.post('/sections/:section_id/pause', getCurrentUser, requireStudent, async
 
     // Find section
     let section = await Section.findByPk(sectionId);
-    if (!section && sectionId >= 1 && sectionId <= 5) {
+    if (!section && sectionId >= 1 && sectionId <= 10) {
       section = await Section.findOne({ where: { order_index: sectionId } });
     }
 
@@ -2568,7 +2744,7 @@ router.post('/sections/:section_id/resume', getCurrentUser, requireStudent, asyn
 
     // Find section
     let section = await Section.findByPk(sectionId);
-    if (!section && sectionId >= 1 && sectionId <= 5) {
+    if (!section && sectionId >= 1 && sectionId <= 10) {
       section = await Section.findOne({ where: { order_index: sectionId } });
     }
 
@@ -2634,7 +2810,7 @@ router.get('/sections/:section_id/timer', getCurrentUser, requireStudent, async 
 
     // Find section
     let section = await Section.findByPk(sectionId);
-    if (!section && sectionId >= 1 && sectionId <= 5) {
+    if (!section && sectionId >= 1 && sectionId <= 10) {
       section = await Section.findOne({ where: { order_index: sectionId } });
     }
 
@@ -2730,7 +2906,7 @@ router.post('/sections/:section_id/submit', getCurrentUser, requireStudent, asyn
 
     // Verify section
     let section = await Section.findByPk(sectionId);
-    if (!section && sectionId >= 1 && sectionId <= 5) {
+    if (!section && sectionId >= 1 && sectionId <= 10) {
       section = await Section.findOne({ where: { order_index: sectionId } });
     }
 

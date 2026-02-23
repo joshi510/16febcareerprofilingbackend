@@ -53,30 +53,40 @@ router.get('/:test_attempt_id', getCurrentUser, requireStudent, async (req, res)
       category: career.category
     }));
 
-    // Calculate and generate RIASEC report
+    // Check for cached RIASEC report first
     let riasecReport = null;
-    try {
-      console.log(`🔵 Calculating RIASEC scores for student result ${testAttemptId}`);
-      const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttemptId);
-      
-      if (!scoringError && (R > 0 || I > 0 || A > 0 || S > 0 || E > 0 || C > 0)) {
-        console.log(`🔵 Generating RIASEC report with scores: R=${R}, I=${I}, A=${A}, S=${S}, E=${E}, C=${C}`);
-        const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C });
+    if (interpretedResult && interpretedResult.riasec_report) {
+      console.log(`✅ Using cached RIASEC report from database for attempt ${testAttemptId}`);
+      const cachedReport = interpretedResult.riasec_report;
+      riasecReport = {
+        scores: cachedReport.scores || {},
+        report: cachedReport.report || cachedReport
+      };
+    } else {
+      // Calculate and generate RIASEC report if not cached
+      try {
+        console.log(`🔵 Calculating RIASEC scores for student result ${testAttemptId}`);
+        const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttemptId);
         
-        if (!reportError && report) {
-          riasecReport = {
-            scores: { R, I, A, S, E, C },
-            report: report
-          };
+        if (!scoringError && (R > 0 || I > 0 || A > 0 || S > 0 || E > 0 || C > 0)) {
+          console.log(`🔵 Generating RIASEC report with scores: R=${R}, I=${I}, A=${A}, S=${S}, E=${E}, C=${C}`);
+          const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C, testAttemptId });
+          
+          if (!reportError && report) {
+            riasecReport = {
+              scores: { R, I, A, S, E, C },
+              report: report
+            };
+          } else {
+            console.warn(`⚠️ RIASEC report generation failed: ${reportError}`);
+          }
         } else {
-          console.warn(`⚠️ RIASEC report generation failed: ${reportError}`);
+          console.log(`ℹ️ No RIASEC scores available or scoring error: ${scoringError}`);
         }
-      } else {
-        console.log(`ℹ️ No RIASEC scores available or scoring error: ${scoringError}`);
+      } catch (riasecError) {
+        // Don't fail the entire request if RIASEC report fails
+        console.warn(`⚠️ Error generating RIASEC report: ${riasecError.message}`);
       }
-    } catch (riasecError) {
-      // Don't fail the entire request if RIASEC report fails
-      console.warn(`⚠️ Error generating RIASEC report: ${riasecError.message}`);
     }
 
     return res.json({
@@ -137,24 +147,34 @@ router.get('/', getCurrentUser, requireStudent, async (req, res) => {
         category: career.category
       }));
 
-      // Calculate and generate RIASEC report for this result
+      // Check for cached RIASEC report first
       let riasecReport = null;
-      try {
-        const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttempt.id);
-        
-        if (!scoringError && (R > 0 || I > 0 || A > 0 || S > 0 || E > 0 || C > 0)) {
-          const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C });
+      if (interpretedResult && interpretedResult.riasec_report) {
+        console.log(`✅ Using cached RIASEC report from database for attempt ${testAttempt.id}`);
+        const cachedReport = interpretedResult.riasec_report;
+        riasecReport = {
+          scores: cachedReport.scores || {},
+          report: cachedReport.report || cachedReport
+        };
+      } else {
+        // Calculate and generate RIASEC report if not cached
+        try {
+          const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttempt.id);
           
-          if (!reportError && report) {
-            riasecReport = {
-              scores: { R, I, A, S, E, C },
-              report: report
-            };
+          if (!scoringError && (R > 0 || I > 0 || A > 0 || S > 0 || E > 0 || C > 0)) {
+            const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C, testAttemptId: testAttempt.id });
+            
+            if (!reportError && report) {
+              riasecReport = {
+                scores: { R, I, A, S, E, C },
+                report: report
+              };
+            }
           }
+        } catch (riasecError) {
+          // Don't fail the entire request if RIASEC report fails
+          console.warn(`⚠️ Error generating RIASEC report for attempt ${testAttempt.id}: ${riasecError.message}`);
         }
-      } catch (riasecError) {
-        // Don't fail the entire request if RIASEC report fails
-        console.warn(`⚠️ Error generating RIASEC report for attempt ${testAttempt.id}: ${riasecError.message}`);
       }
 
       results.push({

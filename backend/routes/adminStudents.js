@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { Op } = require('sequelize');
-const { User, UserRole, Student, TestAttempt, TestStatus, InterpretedResult, CounsellorNote, Score } = require('../models');
+const { User, UserRole, Student, TestAttempt, TestStatus, InterpretedResult, CounsellorNote, Score, Career, Section } = require('../models');
 const { getCurrentUser, requireAdmin } = require('../middleware/auth');
 
 // GET /admin/students - Get all students with their information (with pagination)
@@ -341,6 +341,315 @@ router.get('', getCurrentUser, requireAdmin, async (req, res) => {
   }
 });
 
+// GET /admin/students/:studentId/test-attempts - Get all test attempts for a specific student
+// IMPORTANT: This route must come BEFORE /:studentId/result/:resultId to avoid route conflicts
+router.get('/:studentId/test-attempts', getCurrentUser, requireAdmin, async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.studentId, 10);
+
+    if (isNaN(studentId)) {
+      return res.status(400).json({
+        detail: 'Invalid student ID'
+      });
+    }
+
+    // Verify student exists
+    const student = await User.findOne({
+      where: {
+        id: studentId,
+        role: UserRole.STUDENT
+      }
+    });
+
+    if (!student) {
+      return res.status(404).json({
+        detail: 'Student not found'
+      });
+    }
+
+    // Get all completed test attempts for this student
+    const testAttempts = await TestAttempt.findAll({
+      where: {
+        student_id: studentId,
+        status: TestStatus.COMPLETED
+      },
+      order: [['completed_at', 'DESC'], ['created_at', 'DESC']],
+      attributes: ['id', 'status', 'created_at', 'completed_at']
+    });
+
+    // Format response
+    const attempts = testAttempts.map(attempt => ({
+      id: attempt.id,
+      status: attempt.status,
+      created_at: attempt.created_at,
+      completed_at: attempt.completed_at
+    }));
+
+    return res.json({
+      student_id: studentId,
+      attempts: attempts
+    });
+  } catch (error) {
+    console.error(`❌ Error in get_student_test_attempts: ${error.message}`);
+    console.error(error.stack);
+    return res.status(500).json({
+      detail: 'Failed to get test attempts'
+    });
+  }
+});
+
+// GET /admin/students/:studentId/result/:resultId/full - Get complete student result with all data (optimized with joins)
+// This endpoint uses Sequelize includes to fetch all related data in fewer queries
+router.get('/:studentId/result/:resultId/full', getCurrentUser, requireAdmin, async (req, res) => {
+  try {
+    console.log('🔵 GET /admin/students/:studentId/result/:resultId/full - Request received');
+    console.log('🔵 Params:', req.params);
+    console.log('🔵 User:', req.user?.id, req.user?.email);
+    
+    const studentId = parseInt(req.params.studentId, 10);
+    const testAttemptId = parseInt(req.params.resultId, 10);
+
+    console.log('🔵 Parsed IDs - StudentId:', studentId, 'TestAttemptId:', testAttemptId);
+
+    if (isNaN(studentId) || isNaN(testAttemptId)) {
+      console.log('❌ Invalid IDs - StudentId:', studentId, 'TestAttemptId:', testAttemptId);
+      return res.status(400).json({
+        detail: 'Invalid student ID or result ID'
+      });
+    }
+
+    // Single optimized query with all includes
+    const testAttempt = await TestAttempt.findOne({
+      where: {
+        id: testAttemptId,
+        student_id: studentId,
+        status: TestStatus.COMPLETED
+      },
+      include: [
+        {
+          model: User,
+          as: 'student',
+          where: { id: studentId, role: UserRole.STUDENT },
+          attributes: ['id', 'full_name', 'email'],
+          required: true
+        },
+        {
+          model: InterpretedResult,
+          as: 'interpretedResult',
+          required: true,
+          attributes: [
+            'id', 'test_attempt_id', 'interpretation_text', 'strengths', 'areas_for_improvement', 
+            'created_at', 'riasec_report', 'readiness_status', 'readiness_explanation', 
+            'risk_level', 'risk_explanation', 'risk_explanation_human', 'career_direction',
+            'career_confidence_level', 'career_confidence_explanation', 'readiness_action_guidance',
+            'do_now_actions', 'do_later_actions', 'counsellor_summary', 'roadmap'
+          ],
+          include: [
+            {
+              model: Career,
+              as: 'careers',
+              attributes: ['career_name', 'description', 'category'],
+              order: [['order_index', 'ASC']],
+              required: false
+            }
+          ]
+        },
+        {
+          model: Score,
+          as: 'scores',
+          attributes: ['dimension', 'score_value'],
+          required: false
+        },
+      ]
+    });
+
+    if (!testAttempt) {
+      return res.status(404).json({
+        detail: 'Test attempt not found for this student'
+      });
+    }
+
+    if (!testAttempt.interpretedResult) {
+      return res.status(404).json({
+        detail: 'Results are not yet available for this test attempt'
+      });
+    }
+
+    // Process scores
+    let overallPercentage = null;
+    const sectionScores = [];
+    
+    if (testAttempt.scores && testAttempt.scores.length > 0) {
+      // Find overall score
+      const overallScore = testAttempt.scores.find(s => s.dimension === 'overall');
+      if (overallScore && overallScore.score_value != null) {
+        overallPercentage = Math.round(overallScore.score_value * 100) / 100;
+      }
+
+      // Get section scores
+      const sectionScoresData = testAttempt.scores.filter(s => 
+        s.dimension && s.dimension.startsWith('section_')
+      );
+
+      // Get section names (single query, cached if possible)
+      const sections = await Section.findAll({
+        attributes: ['order_index', 'name'],
+        order: [['order_index', 'ASC']]
+      });
+      const sectionMap = {};
+      sections.forEach(section => {
+        sectionMap[section.order_index] = section.name;
+      });
+
+      for (const scoreItem of sectionScoresData) {
+        const dimensionParts = scoreItem.dimension.split('_');
+        if (dimensionParts.length >= 2) {
+          const sectionNum = parseInt(dimensionParts[1], 10);
+          if (!isNaN(sectionNum) && sectionNum > 0) {
+            const sectionName = sectionMap[sectionNum] || `Section ${sectionNum}`;
+            sectionScores.push({
+              section_number: sectionNum,
+              section_name: sectionName,
+              score: Math.round(scoreItem.score_value * 100) / 100
+            });
+          }
+        }
+      }
+      sectionScores.sort((a, b) => a.section_number - b.section_number);
+    }
+
+    // Process careers
+    const careersResponse = (testAttempt.interpretedResult.careers || []).map(career => ({
+      career_name: career.career_name,
+      description: career.description,
+      category: career.category
+    }));
+
+    // Process RIASEC report
+    let riasecReport = null;
+    const interpretedResult = testAttempt.interpretedResult;
+    if (interpretedResult.riasec_report) {
+      console.log(`✅ Using cached RIASEC report from database for admin full view ${testAttemptId}`);
+      const cachedReport = interpretedResult.riasec_report;
+      riasecReport = {
+        scores: cachedReport.scores || {},
+        report: cachedReport.report || cachedReport
+      };
+    } else {
+      // Calculate and generate RIASEC report if not cached (non-blocking)
+      try {
+        const { calculateRIASECScores } = require('../services/riasecScoring');
+        const { generateRIASECReport } = require('../services/riasecReportGenerator');
+        
+        console.log(`🔵 Calculating RIASEC scores for admin full view ${testAttemptId}`);
+        const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttemptId);
+        
+        if (!scoringError && (R > 0 || I > 0 || A > 0 || S > 0 || E > 0 || C > 0)) {
+          const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C, testAttemptId });
+          
+          if (!reportError && report) {
+            riasecReport = {
+              scores: { R, I, A, S, E, C },
+              report: report
+            };
+          }
+        }
+      } catch (riasecError) {
+        console.warn(`⚠️ Error generating RIASEC report: ${riasecError.message}`);
+      }
+    }
+
+    // Get counsellor note (separate query since association is only belongsTo)
+    let counsellorNote = null;
+    try {
+      const note = await CounsellorNote.findOne({
+        where: { test_attempt_id: testAttemptId },
+        attributes: ['id', 'notes', 'counsellor_name', 'created_at', 'updated_at'],
+        order: [['created_at', 'DESC']]
+      });
+      if (note) {
+        counsellorNote = {
+          notes: note.notes,
+          counsellor_name: note.counsellor_name || 'Admin',
+          created_at: note.created_at,
+          updated_at: note.updated_at
+        };
+      }
+    } catch (noteError) {
+      console.warn(`⚠️ Error fetching counsellor note: ${noteError.message}`);
+    }
+
+    const DISCLAIMER_TEXT = 'This assessment is designed to provide general career guidance and insights. Results are based on your responses and are intended for informational purposes only. They should not be considered as definitive career decisions or professional diagnoses. We recommend consulting with a qualified career counsellor to discuss your results in detail and explore your options further. Individual results may vary, and career success depends on many factors beyond assessment scores.';
+
+    // Parse JSON fields from InterpretedResult
+    let readinessActionGuidance = [];
+    let doNowActions = [];
+    let doLaterActions = [];
+    
+    try {
+      if (interpretedResult.readiness_action_guidance) {
+        readinessActionGuidance = typeof interpretedResult.readiness_action_guidance === 'string'
+          ? JSON.parse(interpretedResult.readiness_action_guidance)
+          : interpretedResult.readiness_action_guidance;
+      }
+      if (interpretedResult.do_now_actions) {
+        doNowActions = typeof interpretedResult.do_now_actions === 'string'
+          ? JSON.parse(interpretedResult.do_now_actions)
+          : interpretedResult.do_now_actions;
+      }
+      if (interpretedResult.do_later_actions) {
+        doLaterActions = typeof interpretedResult.do_later_actions === 'string'
+          ? JSON.parse(interpretedResult.do_later_actions)
+          : interpretedResult.do_later_actions;
+      }
+    } catch (parseError) {
+      console.warn(`⚠️ Error parsing interpretation JSON fields: ${parseError.message}`);
+    }
+
+    // Return complete response with all interpretation fields
+    return res.json({
+      test_attempt_id: testAttemptId,
+      interpretation_text: interpretedResult.interpretation_text || '',
+      strengths: interpretedResult.strengths || '',
+      areas_for_improvement: interpretedResult.areas_for_improvement || '',
+      disclaimer: DISCLAIMER_TEXT,
+      student: {
+        full_name: testAttempt.student.full_name || '',
+        email: testAttempt.student.email || ''
+      },
+      careers: careersResponse,
+      riasec_report: riasecReport,
+      overall_percentage: overallPercentage,
+      section_scores: sectionScores,
+      created_at: testAttempt.created_at ? new Date(testAttempt.created_at).toISOString() : null,
+      counsellor_notes: counsellorNote ? [counsellorNote] : [],
+      // Additional interpretation fields
+      readiness_status: interpretedResult.readiness_status || null,
+      readiness_explanation: interpretedResult.readiness_explanation || null,
+      risk_level: interpretedResult.risk_level || null,
+      risk_explanation: interpretedResult.risk_explanation || null,
+      risk_explanation_human: interpretedResult.risk_explanation_human || null,
+      career_confidence_level: interpretedResult.career_confidence_level || null,
+      career_confidence_explanation: interpretedResult.career_confidence_explanation || null,
+      readiness_action_guidance: readinessActionGuidance,
+      do_now_actions: doNowActions,
+      do_later_actions: doLaterActions,
+      counsellor_summary: interpretedResult.counsellor_summary || null
+    });
+  } catch (error) {
+    console.error(`❌ Error in admin get_full_student_result: ${error.message}`);
+    console.error('❌ Error stack:', error.stack);
+    
+    const isNotFound = error.name === 'SequelizeEmptyResultError' ||
+                      (error.message && error.message.toLowerCase().includes('not found'));
+    
+    return res.status(isNotFound ? 404 : 500).json({
+      detail: isNotFound ? 'Test result not found' : 'Failed to get student result',
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+    });
+  }
+});
+
 // GET /admin/students/:studentId/result/:resultId - Get student test result (admin can view any student's result)
 // IMPORTANT: This route must come AFTER the main GET /admin/students route to avoid conflicts
 // Reuses logic from /student/result/:test_attempt_id but allows admin to view any student's result
@@ -356,27 +665,43 @@ router.get('/:studentId/result/:resultId', getCurrentUser, requireAdmin, async (
       });
     }
 
-    // Get student user to verify they exist
-    const student = await User.findOne({
-      where: {
-        id: studentId,
-        role: UserRole.STUDENT
-      }
-    });
-
-    if (!student) {
-      return res.status(404).json({
-        detail: 'Student not found'
-      });
-    }
-
-    // Verify test attempt belongs to the given studentId (not req.user)
-    // This is the key difference from student route - admin can view any student's result
+    // Optimized query with joins - fetch student, test attempt, interpreted result, scores, and careers in fewer queries
     const testAttempt = await TestAttempt.findOne({
       where: {
         id: testAttemptId,
-        student_id: studentId
-      }
+        student_id: studentId,
+        status: TestStatus.COMPLETED
+      },
+      include: [
+        {
+          model: User,
+          as: 'student',
+          where: { id: studentId, role: UserRole.STUDENT },
+          attributes: ['id', 'full_name', 'email'],
+          required: true
+        },
+        {
+          model: InterpretedResult,
+          as: 'interpretedResult',
+          required: true,
+          attributes: ['id', 'test_attempt_id', 'interpretation_text', 'strengths', 'areas_for_improvement', 'created_at', 'riasec_report'],
+          include: [
+            {
+              model: Career,
+              as: 'careers',
+              attributes: ['career_name', 'description', 'category'],
+              order: [['order_index', 'ASC']],
+              required: false
+            }
+          ]
+        },
+        {
+          model: Score,
+          as: 'scores',
+          attributes: ['dimension', 'score_value'],
+          required: false
+        }
+      ]
     });
 
     if (!testAttempt) {
@@ -385,46 +710,34 @@ router.get('/:studentId/result/:resultId', getCurrentUser, requireAdmin, async (
       });
     }
 
-    // Get interpreted result (reuse logic from student route)
-    // Specify only the attributes that exist in the database to avoid column errors
-    const interpretedResult = await InterpretedResult.findOne({
-      where: { test_attempt_id: testAttemptId },
-      attributes: ['id', 'test_attempt_id', 'interpretation_text', 'strengths', 'areas_for_improvement', 'created_at']
-    });
-
-    if (!interpretedResult) {
+    if (!testAttempt.interpretedResult) {
       return res.status(404).json({
         detail: 'Results are not yet available for this test attempt'
       });
     }
 
-    // Get overall score and section scores
+    const student = testAttempt.student;
+    const interpretedResult = testAttempt.interpretedResult;
+
+    // Process scores from included data
     let overallPercentage = null;
     const sectionScores = [];
     
-    try {
-      const overallScore = await Score.findOne({
-        where: {
-          test_attempt_id: testAttemptId,
-          dimension: 'overall'
-        }
-      });
-
+    if (testAttempt.scores && testAttempt.scores.length > 0) {
+      // Find overall score
+      const overallScore = testAttempt.scores.find(s => s.dimension === 'overall');
       if (overallScore && overallScore.score_value != null) {
         overallPercentage = Math.round(overallScore.score_value * 100) / 100;
       }
 
       // Get section scores
-      const sectionScoresData = await Score.findAll({
-        where: {
-          test_attempt_id: testAttemptId,
-          dimension: { [Op.like]: 'section_%' }
-        }
-      });
+      const sectionScoresData = testAttempt.scores.filter(s => 
+        s.dimension && s.dimension.startsWith('section_')
+      );
 
-      // Get section names
-      const { Section } = require('../models');
+      // Get section names (single query)
       const sections = await Section.findAll({
+        attributes: ['order_index', 'name'],
         order: [['order_index', 'ASC']]
       });
       const sectionMap = {};
@@ -433,67 +746,66 @@ router.get('/:studentId/result/:resultId', getCurrentUser, requireAdmin, async (
       });
 
       for (const scoreItem of sectionScoresData) {
-        if (scoreItem.dimension && scoreItem.dimension.startsWith('section_')) {
-          const dimensionParts = scoreItem.dimension.split('_');
-          if (dimensionParts.length >= 2) {
-            const sectionNum = parseInt(dimensionParts[1], 10);
-            if (!isNaN(sectionNum) && sectionNum > 0) {
-              const sectionName = sectionMap[sectionNum] || `Section ${sectionNum}`;
-              sectionScores.push({
-                section_number: sectionNum,
-                section_name: sectionName,
-                score: Math.round(scoreItem.score_value * 100) / 100
-              });
-            }
+        const dimensionParts = scoreItem.dimension.split('_');
+        if (dimensionParts.length >= 2) {
+          const sectionNum = parseInt(dimensionParts[1], 10);
+          if (!isNaN(sectionNum) && sectionNum > 0) {
+            const sectionName = sectionMap[sectionNum] || `Section ${sectionNum}`;
+            sectionScores.push({
+              section_number: sectionNum,
+              section_name: sectionName,
+              score: Math.round(scoreItem.score_value * 100) / 100
+            });
           }
         }
       }
       sectionScores.sort((a, b) => a.section_number - b.section_number);
-    } catch (scoreError) {
-      console.warn(`⚠️ Error fetching scores for admin view: ${scoreError.message}`);
     }
 
-    // Get career recommendations (reuse logic from student route)
-    const { Career } = require('../models');
-    const careers = await Career.findAll({
-      where: { interpreted_result_id: interpretedResult.id },
-      order: [['order_index', 'ASC']]
-    });
-
-    // Convert to response format (excluding match_score)
-    const careersResponse = careers.map(career => ({
+    // Process careers from included data
+    const careersResponse = (interpretedResult.careers || []).map(career => ({
       career_name: career.career_name,
       description: career.description,
       category: career.category
     }));
 
-    // Calculate and generate RIASEC report
+    // Check for cached RIASEC report first
     let riasecReport = null;
-    try {
-      const { calculateRIASECScores } = require('../services/riasecScoring');
-      const { generateRIASECReport } = require('../services/riasecReportGenerator');
-      
-      console.log(`🔵 Calculating RIASEC scores for admin view ${testAttemptId}`);
-      const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttemptId);
-      
-      if (!scoringError && (R > 0 || I > 0 || A > 0 || S > 0 || E > 0 || C > 0)) {
-        console.log(`🔵 Generating RIASEC report with scores: R=${R}, I=${I}, A=${A}, S=${S}, E=${E}, C=${C}`);
-        const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C });
+    if (interpretedResult && interpretedResult.riasec_report) {
+      console.log(`✅ Using cached RIASEC report from database for admin view ${testAttemptId}`);
+      const cachedReport = interpretedResult.riasec_report;
+      riasecReport = {
+        scores: cachedReport.scores || {},
+        report: cachedReport.report || cachedReport
+      };
+    } else {
+      // Calculate and generate RIASEC report if not cached
+      try {
+        const { calculateRIASECScores } = require('../services/riasecScoring');
+        const { generateRIASECReport } = require('../services/riasecReportGenerator');
         
-        if (!reportError && report) {
-          riasecReport = {
-            scores: { R, I, A, S, E, C },
-            report: report
-          };
+        console.log(`🔵 Calculating RIASEC scores for admin view ${testAttemptId}`);
+        const { R, I, A, S, E, C, error: scoringError } = await calculateRIASECScores(testAttemptId);
+        
+        if (!scoringError && (R > 0 || I > 0 || A > 0 || S > 0 || E > 0 || C > 0)) {
+          console.log(`🔵 Generating RIASEC report with scores: R=${R}, I=${I}, A=${A}, S=${S}, E=${E}, C=${C}`);
+          const { report, error: reportError } = await generateRIASECReport({ R, I, A, S, E, C, testAttemptId });
+          
+          if (!reportError && report) {
+            riasecReport = {
+              scores: { R, I, A, S, E, C },
+              report: report
+            };
+          } else {
+            console.warn(`⚠️ RIASEC report generation failed: ${reportError}`);
+          }
         } else {
-          console.warn(`⚠️ RIASEC report generation failed: ${reportError}`);
+          console.log(`ℹ️ No RIASEC scores available or scoring error: ${scoringError}`);
         }
-      } else {
-        console.log(`ℹ️ No RIASEC scores available or scoring error: ${scoringError}`);
+      } catch (riasecError) {
+        // Don't fail the entire request if RIASEC report fails
+        console.warn(`⚠️ Error generating RIASEC report: ${riasecError.message}`);
       }
-    } catch (riasecError) {
-      // Don't fail the entire request if RIASEC report fails
-      console.warn(`⚠️ Error generating RIASEC report: ${riasecError.message}`);
     }
 
     const DISCLAIMER_TEXT = 'This assessment is designed to provide general career guidance and insights. Results are based on your responses and are intended for informational purposes only. They should not be considered as definitive career decisions or professional diagnoses. We recommend consulting with a qualified career counsellor to discuss your results in detail and explore your options further. Individual results may vary, and career success depends on many factors beyond assessment scores.';

@@ -146,9 +146,9 @@ function determineCareerDirection(sectionScores, sections, overallPercentage = 0
       'Management / Commerce',
       `${strengthText}, showing communication ability and interest in people-oriented roles. ${weaknessText}. This domain fits because your assessment indicates strong analytical thinking combined with effective communication skills. You can begin exploring specific career paths in this area, but continue testing your interests through practical experience before making a final decision. Work with a counsellor to refine your options.`
     ];
-  } else if ([4, 5].includes(maxSectionNum) && (!secondMax || [4, 5].includes(secondMax[0]))) {
+  } else if ([4, 5, 6, 7, 8, 9, 10].includes(maxSectionNum) && (!secondMax || [4, 5, 6, 7, 8, 9, 10].includes(secondMax[0]))) {
     return [
-      'Creative / Design',
+      'Creative / Design / Career Interest',
       `${strengthText}, reflecting creative thinking, imagination, and interest-driven learning. ${weaknessText}. This domain fits because your assessment shows strong creative and interest-based abilities. You can begin exploring specific career paths in this area, but continue testing your interests through projects or creative work before making a final decision. Work with a counsellor to refine your options.`
     ];
   } else {
@@ -641,8 +641,7 @@ async function generateAndSaveInterpretation(testAttemptId, totalQuestions, corr
   const { doNow, doLater } = generateDoNowDoLater(readinessStatus, roadmap);
   const riskExplanationHuman = generateHumanRiskExplanation(riskLevel, readinessStatus);
 
-    // Only save columns that exist in the database table
-    // readiness_status, risk_level, etc. are calculated dynamically, not stored
+    // Save all interpretation data to database for caching
     console.log(`🔵 Saving interpretation to database...`);
     if (!interpretedResult) {
       console.log(`🔵 Creating new interpretation record...`);
@@ -651,37 +650,50 @@ async function generateAndSaveInterpretation(testAttemptId, totalQuestions, corr
         interpretation_text: finalInterpretationData.summary || '',
         strengths: JSON.stringify(finalInterpretationData.strengths || []),
         areas_for_improvement: JSON.stringify(finalInterpretationData.weaknesses || []),
-        is_ai_generated: isAiUsed
-        // Note: readiness_status, risk_level, career_direction, etc. are NOT stored in DB
-        // They are calculated dynamically when reading the interpretation
+        is_ai_generated: isAiUsed,
+        readiness_status: finalInterpretationData.readiness_status || readinessStatus,
+        readiness_explanation: finalInterpretationData.readiness_explanation || readinessExplanation,
+        risk_level: finalInterpretationData.risk_level || riskLevel,
+        risk_explanation: finalInterpretationData.risk_explanation || riskExplanation,
+        career_direction: finalInterpretationData.career_direction || careerDirection,
+        career_direction_reason: finalInterpretationData.career_direction_reason || careerDirectionReason,
+        roadmap: JSON.stringify(finalInterpretationData.roadmap || roadmap),
+        counsellor_summary: counsellorSummary,
+        readiness_action_guidance: JSON.stringify(readinessActionGuidance),
+        career_confidence_level: careerConfidenceLevel,
+        career_confidence_explanation: careerConfidenceExplanation,
+        do_now_actions: JSON.stringify(doNow),
+        do_later_actions: JSON.stringify(doLater),
+        risk_explanation_human: riskExplanationHuman
       });
       console.log(`✅ Created interpretation record (id: ${interpretedResult.id})`);
     } else {
       console.log(`🔵 Updating existing interpretation record (id: ${interpretedResult.id})...`);
-      // Only update columns that exist in database
       await InterpretedResult.update({
         interpretation_text: finalInterpretationData.summary || interpretedResult.interpretation_text,
         strengths: JSON.stringify(finalInterpretationData.strengths || []),
         areas_for_improvement: JSON.stringify(finalInterpretationData.weaknesses || []),
-        is_ai_generated: isAiUsed
+        is_ai_generated: isAiUsed,
+        readiness_status: finalInterpretationData.readiness_status || readinessStatus,
+        readiness_explanation: finalInterpretationData.readiness_explanation || readinessExplanation,
+        risk_level: finalInterpretationData.risk_level || riskLevel,
+        risk_explanation: finalInterpretationData.risk_explanation || riskExplanation,
+        career_direction: finalInterpretationData.career_direction || careerDirection,
+        career_direction_reason: finalInterpretationData.career_direction_reason || careerDirectionReason,
+        roadmap: JSON.stringify(finalInterpretationData.roadmap || roadmap),
+        counsellor_summary: counsellorSummary,
+        readiness_action_guidance: JSON.stringify(readinessActionGuidance),
+        career_confidence_level: careerConfidenceLevel,
+        career_confidence_explanation: careerConfidenceExplanation,
+        do_now_actions: JSON.stringify(doNow),
+        do_later_actions: JSON.stringify(doLater),
+        risk_explanation_human: riskExplanationHuman
       }, {
-        where: { id: interpretedResult.id },
-        fields: ['interpretation_text', 'strengths', 'areas_for_improvement', 'is_ai_generated']
+        where: { id: interpretedResult.id }
       });
       
       // Refresh the instance to get updated values
-      interpretedResult = await InterpretedResult.findByPk(interpretedResult.id, {
-        attributes: [
-          'id',
-          'test_attempt_id',
-          'interpretation_text',
-          'strengths',
-          'areas_for_improvement',
-          'is_ai_generated',
-          'created_at',
-          'updated_at'
-        ]
-      });
+      interpretedResult = await InterpretedResult.findByPk(interpretedResult.id);
       console.log(`✅ Updated interpretation record`);
     }
 

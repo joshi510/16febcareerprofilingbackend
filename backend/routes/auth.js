@@ -7,21 +7,53 @@ const { getPasswordHash, verifyPassword } = require('../middleware/password');
 // Register endpoint
 router.post('/register', async (req, res) => {
   try {
-    const { email, password, full_name, mobile_number, education } = req.body;
+    const { 
+      email, 
+      password, 
+      first_name, 
+      last_name, 
+      contact_number, 
+      parent_contact_number, 
+      school_institute_name, 
+      current_education, 
+      stream, 
+      family_annual_income 
+    } = req.body;
 
     console.log(`\n${'='.repeat(50)}`);
     console.log('🔵 REGISTRATION REQUEST RECEIVED');
     console.log(`   Email: ${email}`);
-    console.log(`   Full Name: ${full_name}`);
-    console.log(`   Mobile: ${mobile_number}`);
-    console.log(`   Education: ${education}`);
+    console.log(`   First Name: ${first_name}`);
+    console.log(`   Last Name: ${last_name}`);
+    console.log(`   Contact Number: ${contact_number}`);
+    console.log(`   Parent Contact Number: ${parent_contact_number}`);
+    console.log(`   School/Institute: ${school_institute_name}`);
+    console.log(`   Current Education: ${current_education}`);
+    console.log(`   Stream: ${stream}`);
+    console.log(`   Family Annual Income: ${family_annual_income}`);
     console.log(`${'='.repeat(50)}\n`);
 
-    // Validate mobile number
-    const digitsOnly = mobile_number ? mobile_number.replace(/\D/g, '') : '';
-    if (!digitsOnly || digitsOnly.length < 10 || digitsOnly.length > 15) {
+    // Validate required fields
+    if (!first_name || !last_name || !contact_number || !parent_contact_number || 
+        !school_institute_name || !current_education || !stream || !family_annual_income) {
       return res.status(400).json({
-        detail: 'Mobile number must be between 10 and 15 digits'
+        detail: 'All fields are required'
+      });
+    }
+
+    // Validate contact numbers are exactly 10 digits
+    const contactDigits = contact_number ? contact_number.replace(/\D/g, '') : '';
+    const parentContactDigits = parent_contact_number ? parent_contact_number.replace(/\D/g, '') : '';
+    
+    if (contactDigits.length !== 10) {
+      return res.status(400).json({
+        detail: 'Contact Number must be exactly 10 digits'
+      });
+    }
+
+    if (parentContactDigits.length !== 10) {
+      return res.status(400).json({
+        detail: "Parent's Contact Number must be exactly 10 digits"
       });
     }
 
@@ -33,15 +65,16 @@ router.post('/register', async (req, res) => {
       });
     }
 
-    // Check if mobile number already exists
-    if (digitsOnly) {
-      const existingMobile = await Student.findOne({ where: { mobile_number: digitsOnly } });
-      if (existingMobile) {
+    // Check if contact number already exists
+    const existingContact = await Student.findOne({ where: { contact_number: contactDigits } });
+    if (existingContact) {
         return res.status(400).json({
-          detail: 'Mobile number already registered'
+        detail: 'Contact number already registered'
         });
-      }
     }
+
+    // Create full name from first and last name
+    const full_name = `${first_name} ${last_name}`.trim();
 
     // Create new student user - registration is always for STUDENT role
     const hashedPassword = await getPasswordHash(password);
@@ -62,8 +95,14 @@ router.post('/register', async (req, res) => {
       // Create student profile - ATOMIC with user creation
       const studentProfile = await Student.create({
         user_id: newUser.id,
-        mobile_number: digitsOnly,
-        education
+        first_name,
+        last_name,
+        contact_number: contactDigits,
+        parent_contact_number: parentContactDigits,
+        school_institute_name,
+        current_education,
+        stream,
+        family_annual_income
       }, { transaction });
 
       console.log(`✅ Student profile created for user ID: ${newUser.id}`);

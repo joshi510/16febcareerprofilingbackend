@@ -657,8 +657,15 @@ router.post('/upload-excel', getCurrentUser, requireAdmin, upload.single('file')
           if (optionsValue && typeof optionsValue === 'string' && optionsValue.trim()) {
             // Parse options from Excel
             // Format can be: "A) Option 1, B) Option 2, C) Option 3, D) Option 4"
+            // Or pipe-separated: "A) 24|B) 32|C) 28|D) 30"
             // Or: "Option 1, Option 2, Option 3, Option 4" (will auto-add A, B, C, D)
             let optionsString = optionsValue.trim();
+            
+            // Check if it's pipe-separated and convert to comma-separated for consistency
+            if (optionsString.includes('|')) {
+              // Convert pipe-separated to comma-separated
+              optionsString = optionsString.split('|').map(opt => opt.trim()).join(', ');
+            }
             
             // If options don't have labels (A, B, C, D), add them
             if (!optionsString.match(/^[A-E]\)/i)) {
