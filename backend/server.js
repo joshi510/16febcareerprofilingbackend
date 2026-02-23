@@ -18,6 +18,7 @@ const adminUsersRoutes = require('./routes/adminUsers');
 const counsellorStudentsRoutes = require('./routes/counsellorStudents');
 const changePasswordRoutes = require('./routes/changePassword');
 const testAccessRoutes = require('./routes/testAccess');
+const careerPathwaysRoutes = require('./routes/careerPathways');
 
 const app = express();
 
@@ -91,6 +92,7 @@ app.use('/admin/questions', adminQuestionsRoutes);
 app.use('/admin/counsellors', adminCounsellorsRoutes);
 app.use('/admin/users', adminUsersRoutes);
 app.use('/test', testAccessRoutes);
+app.use('/career-pathways', careerPathwaysRoutes);
 
 // Root endpoint
 app.get('/', (req, res) => {
@@ -249,9 +251,39 @@ async function initializeDatabase() {
           is_active: true
         },
         {
-          name: 'Section 5: Career Interest (RIASEC)',
-          description: 'Realistic, Investigative, Artistic, Social, Enterprising, Conventional',
+          name: 'Section 5: Realistic',
+          description: 'Realistic career interests - hands-on, practical, technical',
           order_index: 5,
+          is_active: true
+        },
+        {
+          name: 'Section 6: Investigative',
+          description: 'Investigative career interests - analytical, scientific, research-oriented',
+          order_index: 6,
+          is_active: true
+        },
+        {
+          name: 'Section 7: Artistic',
+          description: 'Artistic career interests - creative, expressive, innovative',
+          order_index: 7,
+          is_active: true
+        },
+        {
+          name: 'Section 8: Social',
+          description: 'Social career interests - helping, teaching, supporting others',
+          order_index: 8,
+          is_active: true
+        },
+        {
+          name: 'Section 9: Enterprising',
+          description: 'Enterprising career interests - leadership, business, sales',
+          order_index: 9,
+          is_active: true
+        },
+        {
+          name: 'Section 10: Conventional',
+          description: 'Conventional career interests - organized, structured, detail-oriented',
+          order_index: 10,
           is_active: true
         }
       ];
@@ -259,7 +291,7 @@ async function initializeDatabase() {
       await Section.bulkCreate(sections);
       console.log(`✅ Created ${sections.length} sections`);
     } else {
-      // Ensure all 5 sections exist - create missing ones
+      // Ensure all 10 sections exist - create missing ones
       const existingSections = await Section.findAll({
         order: [['order_index', 'ASC']]
       });
@@ -270,26 +302,53 @@ async function initializeDatabase() {
         { order_index: 2, name: 'Section 2: Aptitude Test', description: 'Numerical Aptitude, Logical Aptitude, Verbal Aptitude, Spatial/Mechanical Aptitude' },
         { order_index: 3, name: 'Section 3: Study Habits', description: 'Concentration, Consistency, Time Management, Exam Preparedness, Self-discipline' },
         { order_index: 4, name: 'Section 4: Learning Style', description: 'Visual, Auditory, Reading/Writing, Kinesthetic' },
-        { order_index: 5, name: 'Section 5: Career Interest (RIASEC)', description: 'Realistic, Investigative, Artistic, Social, Enterprising, Conventional' }
+        { order_index: 5, name: 'Section 5: Realistic', description: 'Realistic career interests - hands-on, practical, technical' },
+        { order_index: 6, name: 'Section 6: Investigative', description: 'Investigative career interests - analytical, scientific, research-oriented' },
+        { order_index: 7, name: 'Section 7: Artistic', description: 'Artistic career interests - creative, expressive, innovative' },
+        { order_index: 8, name: 'Section 8: Social', description: 'Social career interests - helping, teaching, supporting others' },
+        { order_index: 9, name: 'Section 9: Enterprising', description: 'Enterprising career interests - leadership, business, sales' },
+        { order_index: 10, name: 'Section 10: Conventional', description: 'Conventional career interests - organized, structured, detail-oriented' }
       ];
 
       const sectionsToCreate = [];
+      const sectionsToUpdate = [];
+      
       for (const config of allSectionsConfig) {
-        if (!existingOrderIndices.has(config.order_index)) {
+        const existingSection = existingSections.find(s => s.order_index === config.order_index);
+        if (!existingSection) {
+          // Section doesn't exist, create it
           sectionsToCreate.push({
             name: config.name,
             description: config.description,
             order_index: config.order_index,
             is_active: true
           });
+        } else if (existingSection.name !== config.name || existingSection.description !== config.description) {
+          // Section exists but name/description changed, update it
+          sectionsToUpdate.push({
+            section: existingSection,
+            updates: {
+              name: config.name,
+              description: config.description
+            }
+          });
         }
       }
 
+      // Update existing sections that have changed
+      for (const { section, updates } of sectionsToUpdate) {
+        await section.update(updates);
+        console.log(`✅ Updated section ${section.order_index}: ${section.name} -> ${updates.name}`);
+      }
+
+      // Create missing sections
       if (sectionsToCreate.length > 0) {
         await Section.bulkCreate(sectionsToCreate);
         console.log(`✅ Created ${sectionsToCreate.length} missing sections`);
-      } else {
-        console.log('ℹ️ All 5 sections already exist');
+      }
+      
+      if (sectionsToCreate.length === 0 && sectionsToUpdate.length === 0) {
+        console.log('ℹ️ All 10 sections already exist and are up to date');
       }
     }
 
@@ -377,29 +436,94 @@ async function initializeDatabase() {
               'I prefer audio recordings over written notes',
               'I like to take detailed written notes'
             ];
-          } else { // section.order_index === 5
+          } else if (section.order_index === 5) { // R (Realistic)
             questionTexts = [
               'I enjoy working with tools and machinery',
-              'I like to investigate and research',
-              'I enjoy creative and artistic activities',
+              'I like working outdoors and with my hands',
+              'I enjoy building and fixing things',
+              'I prefer practical, hands-on work',
+              'I enjoy working with mechanical equipment',
+              'I like jobs that involve physical activity',
+              'I am good at operating machinery'
+            ];
+          } else if (section.order_index === 6) { // I (Investigative)
+            questionTexts = [
+              'I like to investigate and research new topics',
+              'I enjoy solving complex scientific problems',
+              'I am interested in understanding how things work scientifically',
+              'I enjoy analyzing data and conducting experiments',
+              'I like to explore abstract ideas and theories',
+              'I am curious about how things work and why they happen',
+              'I enjoy reading scientific journals and research papers'
+            ];
+          } else if (section.order_index === 7) { // A (Artistic)
+            questionTexts = [
+              'I enjoy creative activities like art, music, or writing',
+              'I am drawn to artistic and creative expression',
+              'I enjoy expressing myself through creative mediums',
+              'I like to create original and innovative work',
+              'I enjoy performing arts like acting, dancing, or music',
+              'I appreciate beauty and aesthetics in my work',
+              'I enjoy designing and creating visual content'
+            ];
+          } else if (section.order_index === 8) { // S (Social)
+            questionTexts = [
               'I like helping and teaching others',
+              'I enjoy working with people and providing support',
+              'I like to help people solve their problems',
+              'I enjoy working in teams and collaborating with others',
+              'I am good at understanding and empathizing with others',
+              'I enjoy mentoring and guiding others',
+              'I like to contribute to the well-being of others'
+            ];
+          } else if (section.order_index === 9) { // E (Enterprising)
+            questionTexts = [
               'I enjoy leading and managing projects',
-              'I prefer structured and organized work',
-              'I like working outdoors'
+              'I like persuading and influencing others',
+              'I enjoy taking on leadership roles',
+              'I like to start and run my own business or projects',
+              'I enjoy sales and marketing activities',
+              'I am good at negotiating and making deals',
+              'I enjoy taking calculated risks in business'
+            ];
+          } else if (section.order_index === 10) { // C (Conventional)
+            questionTexts = [
+              'I prefer organized and structured work environments',
+              'I prefer following established procedures and routines',
+              'I enjoy working with data and numbers in an organized way',
+              'I like to maintain accurate records and documentation',
+              'I prefer clear instructions and well-defined tasks',
+              'I enjoy administrative and clerical work',
+              'I like to work in a systematic and methodical way'
+            ];
+          } else {
+            // Fallback for any other sections
+            questionTexts = [
+              `Question 1 for ${section.name}`,
+              `Question 2 for ${section.name}`,
+              `Question 3 for ${section.name}`,
+              `Question 4 for ${section.name}`,
+              `Question 5 for ${section.name}`,
+              `Question 6 for ${section.name}`,
+              `Question 7 for ${section.name}`
             ];
           }
 
           const questionText = questionNum <= questionTexts.length ? questionTexts[questionNum - 1] : `Question ${questionNum} for ${section.name}`;
+
+          // Assign RIASEC category for sections 5-10
+          const riasecCategories = { 5: 'R', 6: 'I', 7: 'A', 8: 'S', 9: 'E', 10: 'C' };
+          const category = riasecCategories[section.order_index] || `section_${section.order_index}`;
 
           newQuestions.push({
             question_text: questionText,
             question_type: QuestionType.MULTIPLE_CHOICE,
             options: 'A) Strongly Disagree, B) Disagree, C) Neutral, D) Agree, E) Strongly Agree',
             correct_answer: 'C', // Default neutral answer
-            category: `section_${section.order_index}`,
+            category: category,
             section_id: section.id,
             status: 'approved',
-            source: 'manual',
+            source: 'ADMIN',
             is_active: true,
             order_index: questionNum
           });
@@ -413,6 +537,7 @@ async function initializeDatabase() {
     // Final verification
     const section4 = await Section.findOne({ where: { order_index: 4 } });
     const section5 = await Section.findOne({ where: { order_index: 5 } });
+    const section10 = await Section.findOne({ where: { order_index: 10 } });
 
     if (section4) {
       const section4Questions = await Question.count({
@@ -449,7 +574,7 @@ async function initializeDatabase() {
       await Question.update(
         { 
           status: 'approved',
-          source: 'manual'
+          source: 'ADMIN'
         },
         {
           where: {

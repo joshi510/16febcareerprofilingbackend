@@ -17,6 +17,39 @@ const Student = sequelize.define('Student', {
     },
     onDelete: 'CASCADE'
   },
+  first_name: {
+    type: DataTypes.STRING(100),
+    allowNull: false
+  },
+  last_name: {
+    type: DataTypes.STRING(100),
+    allowNull: false
+  },
+  contact_number: {
+    type: DataTypes.STRING(10),
+    allowNull: false,
+    unique: true
+  },
+  parent_contact_number: {
+    type: DataTypes.STRING(10),
+    allowNull: false
+  },
+  school_institute_name: {
+    type: DataTypes.STRING(200),
+    allowNull: false
+  },
+  current_education: {
+    type: DataTypes.STRING(50),
+    allowNull: false
+  },
+  stream: {
+    type: DataTypes.STRING(50),
+    allowNull: false
+  },
+  family_annual_income: {
+    type: DataTypes.STRING(50),
+    allowNull: false
+  },
   date_of_birth: {
     type: DataTypes.DATE,
     allowNull: true

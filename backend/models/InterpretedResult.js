@@ -90,6 +90,11 @@ const InterpretedResult = sequelize.define('InterpretedResult', {
     type: DataTypes.TEXT,
     allowNull: true
   },
+  riasec_report: {
+    type: DataTypes.JSON,
+    allowNull: true,
+    comment: 'Cached RIASEC report with scores and report text'
+  },
   created_at: {
     type: DataTypes.DATE,
     allowNull: false,
